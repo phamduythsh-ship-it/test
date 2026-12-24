@@ -4,11 +4,19 @@ import * as XLSX from 'xlsx'
 import { BarChart3, Bot, FileSpreadsheet, Send, Trash2, Upload } from 'lucide-react'
 
 const norm = (value) => String(value ?? '')
-  .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd')
-  .replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, ' ')
-  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .replace(/đ/gi, 'd')
+  .replace(/\u00a0/g, ' ')
+  .replace(/[\r\n]+/g, ' ')
+  .toLowerCase()
+  .replace(/[^a-z0-9]+/g, ' ')
+  .trim()
 
-const clean = (value) => String(value ?? '').replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, ' ').trim()
+const clean = (value) => String(value ?? '')
+  .replace(/\u00a0/g, ' ')
+  .replace(/[\r\n]+/g, ' ')
+  .trim()
 
 const numberOf = (value) => {
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -18,7 +26,8 @@ const numberOf = (value) => {
   return Number.isFinite(n) ? n : null
 }
 
-const fmt = (n) => new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(n)
+const fmt = (n) =>
+  new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(n)
 
 function dateFromValue(value) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -37,7 +46,6 @@ function dateFromValue(value) {
 
 function dateFromSheet(name) {
   const m = String(name).match(/(\d{1,2})\s*(?:-|\s)\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i)
-
   if (!m) return ''
 
   const months = {
@@ -55,7 +63,8 @@ function classifyTitle(grid, headerRow, startCol, endCol, sheetName) {
     const line = grid[r] || []
     const nearby = line
       .slice(Math.max(0, startCol - 1), Math.min(line.length, endCol + 2))
-      .map(norm).join(' ')
+      .map(norm)
+      .join(' ')
 
     for (const word of words) {
       if (nearby.includes(word)) return word
@@ -69,7 +78,7 @@ function mapMetric(header) {
   const h = norm(header)
 
   if (h.includes('department') || h === 'date') return 'department'
-  if (h.includes('not completed') || h.includes('notcompleted')) return 'notCompleted'
+  if (h.includes('not completed')) return 'notCompleted'
   if (h.includes('completed')) return 'completed'
   if (h.includes('abnormal')) return 'abnormal'
   if (h.includes('ongoing')) return 'ongoing'
@@ -87,8 +96,8 @@ function parseWorkbookTables(sheet) {
   for (let r = 0; r < grid.length; r++) {
     const row = grid[r] || []
     const cells = row.map(norm)
-
     const deptCol = cells.findIndex(v => v === 'department' || v === 'date')
+
     if (deptCol < 0) continue
 
     const endCol = Math.min(row.length - 1, deptCol + 8)
@@ -113,7 +122,6 @@ function parseWorkbookTables(sheet) {
         ? 'request'
         : 'inspection'
 
-    // Bỏ qua các bảng lặp lại ở khu vực bên phải.
     if (deptCol > 2) continue
 
     const records = []
@@ -207,6 +215,45 @@ function dateMatches(recordDate, requested) {
     Number(d[2]) === Number(a[2])
 }
 
+function getQuestionIntent(q) {
+  const summaryWords = [
+    'tong so', 'tong cong', 'tong quan', 'tong ket',
+    'ty le', 'phan tram', 'bao cao tong hop',
+    'tom tat', 'nhan xet', 'danh gia',
+    'tinh hinh', 'ket luan', 'overall', 'summary'
+  ]
+
+  const detailWords = [
+    'du lieu', 'chi tiet', 'danh sach',
+    'liet ke', 'hien thi', 'cho xem',
+    'xem', 'bang', 'cac may', 'nhung may',
+    'ten may', 'dong du lieu', 'theo tung',
+    'thong tin tung', 'tat ca cac may',
+    'toan bo danh sach'
+  ]
+
+  const rankingWords = [
+    'xep hang', 'nhieu nhat', 'cao nhat',
+    'lon nhat', 'it nhat', 'thap nhat',
+    'so sanh', 'dung dau', 'top'
+  ]
+
+  if (rankingWords.some(w => q.includes(w))) return 'ranking'
+  if (summaryWords.some(w => q.includes(w))) return 'summary'
+  if (detailWords.some(w => q.includes(w))) return 'detail'
+
+  // Các câu hỏi về một con số cụ thể thường cần câu trả lời ngắn.
+  if (
+    /bao nhieu/.test(q) &&
+    !/bao nhieu may nao|bao nhieu may co ten|danh sach.*bao nhieu/.test(q)
+  ) {
+    return 'summary'
+  }
+
+  // Mặc định câu hỏi truy xuất dữ liệu sẽ trả về bảng.
+  return 'detail'
+}
+
 export default function App() {
   const [sheets, setSheets] = useState([])
   const [tables, setTables] = useState([])
@@ -235,7 +282,6 @@ export default function App() {
 
     try {
       const buffer = await file.arrayBuffer()
-
       const workbook = XLSX.read(buffer, {
         type: 'array',
         cellDates: true
@@ -260,7 +306,7 @@ export default function App() {
 
       setMessages([{
         role: 'assistant',
-        text: `Đã đọc **${file.name}** gồm ${loaded.length} sheet và nhận diện được **${parsed.length} bảng dữ liệu có cấu trúc**. Tôi sẽ phân tích theo loại báo cáo, ngày, xưởng và chỉ số thay vì chỉ tìm từ khóa.`
+        text: `Đã đọc **${file.name}** gồm ${loaded.length} sheet và nhận diện được **${parsed.length} bảng dữ liệu có cấu trúc**.`
       }])
     } catch (error) {
       setMessages([{
@@ -304,7 +350,7 @@ export default function App() {
               ? 'cancelled'
               : /completed|hoan thanh|da xong/.test(q)
                 ? 'completed'
-                : /tong|total|bao nhieu|so luong|may/.test(q)
+                : /tong|total|so luong|may/.test(q)
                   ? 'total'
                   : ''
 
@@ -319,23 +365,22 @@ export default function App() {
     ]
 
     const dept = deptNames.find(d => q.includes(d))
+    const intent = getQuestionIntent(q)
 
-    const isRanking =
-      /xep hang|nhieu nhat|cao nhat|lon nhat|it nhat|thap nhat|so sanh|xưởng nao|xuong nao/.test(q)
+    const isRanking = intent === 'ranking'
 
     let relevant = tables.filter(t =>
       t.type === type && dateMatches(t.date, requestedDate)
     )
 
     if (requestedDate && !relevant.length) {
-      return `Không tìm thấy bảng **${typeLabel}** cho ngày ${requestedDate} trong workbook. Các sheet có dữ liệu: ${sheets.map(s => s.name).join(', ')}.`
+      return `Không tìm thấy bảng **${typeLabel}** cho ngày ${requestedDate} trong workbook.`
     }
 
     if (!relevant.length) {
       return `Tôi đã đọc ${sheets.length} sheet nhưng chưa nhận diện được bảng ${typeLabel} phù hợp với câu hỏi này.`
     }
 
-    // Chỉ sử dụng bảng tuần khi người dùng hỏi rõ về tuần.
     if (/tuan|weekly|week/.test(q)) {
       relevant = relevant.filter(t =>
         /week|\d+\s*-\s*\d+/.test(norm(t.sheet))
@@ -356,13 +401,12 @@ export default function App() {
 
     if (dept) {
       records = records.filter(r =>
-        norm(r.department).replace(/\s+/g, ' ').includes(dept)
+        norm(r.department).includes(dept)
       )
     }
 
     const chosenMetric = metric ||
-      (type === 'inspection' ? 'notCompleted' :
-        type === 'repair' ? 'ongoing' : 'notCompleted')
+      (type === 'inspection' ? 'notCompleted' : 'ongoing')
 
     const metricLabels = {
       total: 'Tổng số',
@@ -379,6 +423,37 @@ export default function App() {
 
     const fmtDate = selected.date || selected.sheet
 
+    // Trường hợp yêu cầu xem danh sách hoặc dữ liệu chi tiết.
+    if (intent === 'detail') {
+      if (!records.length) {
+        return `Không tìm thấy dữ liệu chi tiết phù hợp trong báo cáo ${typeLabel} ngày ${fmtDate}.`
+      }
+
+      return {
+        table: true,
+        title: `Dữ liệu ${typeLabel} ngày ${fmtDate}${dept ? ` – ${dept.toUpperCase()}` : ' theo từng xưởng'}.`,
+        headers: [
+          'Xưởng',
+          'Tổng',
+          'Hoàn thành',
+          'Chưa hoàn thành',
+          'Bất thường',
+          'Đang xử lý',
+          'Đã hủy'
+        ],
+        records: records.map(r => ({
+          'Xưởng': r.department,
+          'Tổng': r.total ?? '',
+          'Hoàn thành': r.completed ?? '',
+          'Chưa hoàn thành': r.notCompleted ?? '',
+          'Bất thường': r.abnormal ?? '',
+          'Đang xử lý': r.ongoing ?? '',
+          'Đã hủy': r.cancelled ?? ''
+        }))
+      }
+    }
+
+    // Trường hợp xếp hạng hoặc so sánh.
     if (isRanking || (!dept && /xưởng|xuong|department/.test(q))) {
       const sorted = [...records].sort((a, b) =>
         (Number(b[chosenMetric]) || 0) -
@@ -391,15 +466,17 @@ export default function App() {
 
       return {
         table: true,
-        title: `Thống kê ${metricLabels[chosenMetric] || 'số liệu'} theo xưởng – ${typeLabel}, ngày ${fmtDate}. Xưởng đứng đầu: **${sorted[0].department} (${fmt(sorted[0][chosenMetric] || 0)})**.`,
+        title: `Xếp hạng ${metricLabels[chosenMetric] || 'số liệu'} theo xưởng – ${typeLabel}, ngày ${fmtDate}.`,
         headers: [
+          'Hạng',
           'Xưởng',
           'Tổng',
           'Hoàn thành',
           'Chưa hoàn thành',
           'Bất thường'
         ],
-        records: sorted.map(r => ({
+        records: sorted.map((r, i) => ({
+          'Hạng': i + 1,
           'Xưởng': r.department,
           'Tổng': r.total ?? '',
           'Hoàn thành': r.completed ?? '',
@@ -409,27 +486,37 @@ export default function App() {
       }
     }
 
-    if (dept) {
-      const r = records[0]
+    // Trường hợp hỏi tổng số, tỷ lệ hoặc nhận xét.
+    if (intent === 'summary') {
+      if (dept) {
+        const r = records[0]
 
-      if (!r) {
-        return `Không tìm thấy xưởng ${dept.toUpperCase()} trong bảng ${typeLabel} ngày ${fmtDate}.`
+        if (!r) {
+          return `Không tìm thấy xưởng ${dept.toUpperCase()} trong báo cáo ${typeLabel} ngày ${fmtDate}.`
+        }
+
+        const completed = Number(r.completed) || 0
+        const total = Number(r.total) || 0
+        const rate = total > 0 ? completed / total * 100 : 0
+
+        return `Ngày **${fmtDate}**, xưởng **${r.department}** có tổng cộng **${fmt(r.total || 0)}**. Đã hoàn thành: **${fmt(completed)}**; chưa hoàn thành: **${fmt(r.notCompleted || 0)}**; bất thường: **${fmt(r.abnormal || 0)}**. Tỷ lệ hoàn thành: **${fmt(rate)}%**.`
       }
 
-      const value = r[chosenMetric]
+      if (totalRow) {
+        const total = Number(totalRow.total) || 0
+        const completed = Number(totalRow.completed) || 0
+        const rate = total > 0 ? completed / total * 100 : 0
 
-      return `Ngày **${fmtDate}**, xưởng **${r.department}** có **${fmt(value ?? 0)} ${metricLabels[chosenMetric]?.toLowerCase() || 'đơn vị'}** trong báo cáo ${typeLabel}. Tổng: ${fmt(r.total ?? 0)}, hoàn thành: ${fmt(r.completed ?? 0)}, chưa hoàn thành: ${fmt(r.notCompleted ?? 0)}, bất thường: ${fmt(r.abnormal ?? 0)}.`
+        return `Trong báo cáo **${typeLabel} ngày ${fmtDate}**, toàn nhà máy có tổng cộng **${fmt(total)}**. Đã hoàn thành: **${fmt(completed)}**; chưa hoàn thành: **${fmt(totalRow.notCompleted || 0)}**; bất thường: **${fmt(totalRow.abnormal || 0)}**. Tỷ lệ hoàn thành: **${fmt(rate)}%**. Nguồn: sheet **${selected.sheet}**.`
+      }
+
+      return `Tôi chưa tìm thấy dòng tổng hợp toàn nhà máy trong báo cáo ${typeLabel} ngày ${fmtDate}.`
     }
 
-    if (totalRow && !isRanking) {
-      const value = totalRow[chosenMetric]
-
-      return `Trong báo cáo **${typeLabel} ngày ${fmtDate}**, toàn nhà máy có **${fmt(value ?? 0)} ${metricLabels[chosenMetric]?.toLowerCase() || 'đơn vị'}**. Tổng số: ${fmt(totalRow.total ?? 0)}; hoàn thành: ${fmt(totalRow.completed ?? 0)}; chưa hoàn thành: ${fmt(totalRow.notCompleted ?? 0)}; bất thường: ${fmt(totalRow.abnormal ?? 0)}. Nguồn: sheet **${selected.sheet}**, dòng tổng ${totalRow.row}.`
-    }
-
+    // Mặc định không tự bịa số liệu nếu không tìm thấy nguồn.
     return {
       table: true,
-      title: `Dữ liệu ${typeLabel} ngày ${fmtDate} theo xưởng.`,
+      title: `Dữ liệu ${typeLabel} ngày ${fmtDate}.`,
       headers: [
         'Xưởng',
         'Tổng',
@@ -518,7 +605,10 @@ export default function App() {
             setSheets([])
             setTables([])
             setFileName('')
-            setMessages([{ role: 'assistant', text: 'Tải file Excel lên để bắt đầu.' }])
+            setMessages([{
+              role: 'assistant',
+              text: 'Tải file Excel lên để bắt đầu.'
+            }])
           }}
         >
           <Trash2 size={16} /> Xóa dữ liệu
@@ -542,11 +632,12 @@ export default function App() {
                 {m.table ? (
                   <>
                     <p><strong>{m.title}</strong></p>
-
                     <div className="result-table-wrap">
                       <table className="result-table">
                         <thead>
-                          <tr>{m.headers.map(h => <th key={h}>{h}</th>)}</tr>
+                          <tr>
+                            {m.headers.map(h => <th key={h}>{h}</th>)}
+                          </tr>
                         </thead>
                         <tbody>
                           {m.records.map((record, j) => (
@@ -580,9 +671,11 @@ export default function App() {
             value={question}
             onChange={e => setQuestion(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && send()}
-            placeholder="Ví dụ: Ngày 21/10 có bao nhiêu máy chưa hoàn thành kiểm tra?"
+            placeholder="Ví dụ: Xem dữ liệu Inspection ngày 21/10"
           />
-          <button onClick={send} aria-label="Gửi"><Send size={19} /></button>
+          <button onClick={send} aria-label="Gửi">
+            <Send size={19} />
+          </button>
         </div>
       </section>
 
@@ -592,7 +685,9 @@ export default function App() {
           <div className="table-wrap">
             <table>
               <thead>
-                <tr>{columns.slice(0, 8).map(c => <th key={c}>{c}</th>)}</tr>
+                <tr>
+                  {columns.slice(0, 8).map(c => <th key={c}>{c}</th>)}
+                </tr>
               </thead>
               <tbody>
                 {rows.slice(0, 30).map((r, i) => (
