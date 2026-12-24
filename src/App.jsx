@@ -56,7 +56,7 @@ function dateFromSheet(name) {
   return `${Number(m[1])}/${months[m[2].toLowerCase()]}/2026`
 }
 
-function classifyTitle(grid, headerRow, startCol, endCol, sheetName) {
+function classifyTitle(grid, headerRow, startCol, endCol) {
   const words = ['inspection', 'repair log', 'request']
 
   for (let r = headerRow - 1; r >= Math.max(0, headerRow - 3); r--) {
@@ -89,13 +89,10 @@ function mapMetric(header) {
   return ''
 }
 
-// Đọc từng bảng độc lập trong cùng một sheet.
 function parseWorkbookTables(sheet) {
   const grid = sheet.grid || []
   const found = []
 
-  // Cột B:G là khu vực dữ liệu chính.
-  // Các bảng bên phải là bản hiển thị phụ nên không cộng trùng.
   for (let r = 0; r < grid.length; r++) {
     const row = grid[r] || []
     const cells = row.map(norm)
@@ -125,8 +122,7 @@ function parseWorkbookTables(sheet) {
       grid,
       r,
       deptCol,
-      Math.min(row.length - 1, deptCol + 7),
-      sheet.name
+      Math.min(row.length - 1, deptCol + 7)
     )
 
     const type = title.includes('repair')
@@ -143,7 +139,6 @@ function parseWorkbookTables(sheet) {
       const first = clean(dataRow[deptCol])
       const key = norm(first)
 
-      // Chỉ dừng bảng hiện tại, không dừng việc đọc toàn sheet.
       if (!first || key === 'department' || key === 'date') break
 
       const rec = {
@@ -184,7 +179,6 @@ function parseWorkbookTables(sheet) {
       }
     }
 
-    // Nhận diện bảng phụ để không cộng nhầm vào báo cáo chính.
     const precedingText = grid
       .slice(Math.max(0, r - 5), r)
       .map(line => (line || []).map(clean).join(' '))
@@ -207,7 +201,6 @@ function parseWorkbookTables(sheet) {
   return found
 }
 
-// Phân tích ngày người dùng nhập, kể cả trường hợp nhập thiếu như 31/.
 function parseRequestedDate(input) {
   const text = String(input || '')
 
@@ -235,20 +228,13 @@ function parseRequestedDate(input) {
     ? Number(yearText.length === 2 ? `20${yearText}` : yearText)
     : null
 
-  if (
-    month < 1 ||
-    month > 12 ||
-    day < 1 ||
-    day > 31
-  ) {
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
     return {
       status: 'invalid',
       reason: `Ngày ${dateLike[0]} không hợp lệ. Vui lòng kiểm tra lại ngày và tháng.`
     }
   }
 
-  // Nếu không có năm, cho phép 29/2 nhưng không cho các ngày vượt
-  // số ngày tối đa của những tháng còn lại.
   const daysInMonth = year !== null
     ? new Date(year, month, 0).getDate()
     : [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
@@ -266,7 +252,6 @@ function parseRequestedDate(input) {
   }
 }
 
-// So khớp ngày, tháng và năm nếu người dùng có nhập năm.
 function dateMatches(recordDate, requested) {
   if (!requested) return true
 
@@ -282,7 +267,6 @@ function dateMatches(recordDate, requested) {
 
   if (!sameDayMonth) return false
 
-  // Nếu có nhập năm thì bắt buộc phải khớp năm.
   return !a[3] || (d[3] && Number(d[3]) === Number(a[3]))
 }
 
@@ -377,8 +361,6 @@ export default function App() {
     if (!sheets.length) return 'Bạn hãy tải file Excel trước.'
 
     const q = norm(input)
-
-    // Kiểm tra ngày trước khi tìm dữ liệu.
     const parsedDate = parseRequestedDate(input)
 
     if (parsedDate.status === 'invalid') {
@@ -447,17 +429,24 @@ export default function App() {
       cancelled: 'Đã hủy'
     }
 
-    const isRanking =
-      /xep hang|nhieu nhat|cao nhat|lon nhat|it nhat|thap nhat|so sanh|dung dau|top/.test(q)
+    // Nhận diện ý định so sánh riêng, không nhầm với yêu cầu xem bảng.
+    const isComparison =
+      /so sanh|khac nhau giua|chenh lech giua/.test(q)
 
-    const asksSummary =
-      /tong so|tong cong|tong quan|ty le|phan tram|tom tat|nhan xet|danh gia|tinh hinh/.test(q)
+    const isRanking =
+      /xep hang|nhieu nhat|cao nhat|lon nhat|it nhat|thap nhat|dung dau|top/.test(q)
+
+    const explicitTable =
+      /dua bang|hien thi bang|cho bang|xem bang|du lieu bang|theo tung xuong|theo tung bang|liet ke|danh sach/.test(q)
 
     const asksDetail =
-      /du lieu|chi tiet|danh sach|liet ke|hien thi|cho xem|xem|bang|tat ca|toan bo/.test(q)
+      explicitTable ||
+      /du lieu|chi tiet|hien thi|cho xem|xem tat ca|tat ca xuong/.test(q)
 
-    // Không tự lấy sheet/ngày đầu tiên khi người dùng đang hỏi một báo cáo
-    // nhưng chưa nêu ngày. Hỏi lại để tránh trả dữ liệu sai ngày.
+    const asksSummary =
+      !explicitTable &&
+      /tong so|tong cong|tong quan|ty le|phan tram|tom tat|nhan xet|danh gia|tinh hinh/.test(q)
+
     const asksAllDates =
       /tat ca ngay|toan bo ngay|cac ngay|theo ngay|lich su/.test(q)
 
@@ -488,7 +477,6 @@ export default function App() {
       )
     }
 
-    // Không trộn bảng checklist phụ vào báo cáo chính.
     if (!/checklist|chua chuyen/.test(q)) {
       relevant = relevant.filter(t => !t.isSupplemental)
     }
@@ -501,7 +489,7 @@ export default function App() {
 
     const fmtDate = relevant[0].date || relevant[0].sheet
 
-    // TỔNG HỢP MỘT XƯỞNG QUA NHIỀU BẢNG.
+    // Tổng hợp một xưởng qua nhiều bảng.
     if (asksAllTypes && dept) {
       const byType = requestedTypes.map(type => {
         const table = relevant.find(t => t.type === type)
@@ -562,7 +550,7 @@ export default function App() {
       }
     }
 
-    // TỔNG HỢP TOÀN NHÀ MÁY QUA NHIỀU BẢNG.
+    // Tổng hợp toàn nhà máy qua nhiều bảng.
     if (asksAllTypes) {
       const resultRows = requestedTypes.map(type => {
         const table = relevant.find(t => t.type === type)
@@ -620,8 +608,41 @@ export default function App() {
       r.department === 'TOTAL'
     )
 
-    // XẾP HẠNG HOẶC SO SÁNH XƯỞNG.
-    if (isRanking || (!dept && /xuong|department/.test(q))) {
+    // So sánh xưởng: trả lời bằng câu văn phân tích.
+    if (isComparison) {
+      const validRecords = selected.records.filter(r =>
+        r.department !== 'TOTAL'
+      )
+
+      if (validRecords.length < 2) {
+        return `Không đủ dữ liệu của ít nhất hai xưởng để so sánh trong báo cáo ${typeName} ngày ${fmtDate}.`
+      }
+
+      const compareMetric = metric || 'total'
+
+      const sorted = [...validRecords].sort((a, b) =>
+        numericValue(b, compareMetric) -
+        numericValue(a, compareMetric)
+      )
+
+      const highest = sorted[0]
+      const lowest = sorted[sorted.length - 1]
+
+      const highValue = numericValue(highest, compareMetric)
+      const lowValue = numericValue(lowest, compareMetric)
+      const difference = highValue - lowValue
+
+      const metricName = metricLabels[compareMetric] || 'Tổng số'
+
+      const rankingText = sorted.map((r, i) =>
+        `${i + 1}. ${r.department}: ${fmt(numericValue(r, compareMetric))}`
+      ).join('; ')
+
+      return `So sánh các xưởng trong báo cáo **${typeName} ngày ${fmtDate}**, theo chỉ tiêu **${metricName}**:\n\nXưởng **${highest.department}** cao nhất với **${fmt(highValue)}**; xưởng **${lowest.department}** thấp nhất với **${fmt(lowValue)}**. Chênh lệch giữa hai xưởng là **${fmt(difference)}**.\n\nThứ tự các xưởng: ${rankingText}.`
+    }
+
+    // Xếp hạng: trả về bảng.
+    if (isRanking) {
       const sorted = [...selected.records.filter(r =>
         r.department !== 'TOTAL'
       )].sort((a, b) =>
@@ -651,7 +672,7 @@ export default function App() {
       }
     }
 
-    // CÂU HỎI XEM DỮ LIỆU: LUÔN TRẢ BẢNG.
+    // Yêu cầu xem dữ liệu: luôn trả bảng.
     if (asksDetail && !asksSummary) {
       return {
         table: true,
@@ -677,7 +698,7 @@ export default function App() {
       }
     }
 
-    // CÂU HỎI TỔNG SỐ / TỶ LỆ: TRẢ LỜI BẰNG VĂN BẢN.
+    // Hỏi số liệu một xưởng: trả lời bằng câu văn.
     if (dept) {
       const r = records[0]
 
@@ -692,6 +713,7 @@ export default function App() {
       return `Ngày **${fmtDate}**, xưởng **${r.department}** trong báo cáo **${typeName}** có tổng cộng **${fmt(total)}**; hoàn thành **${fmt(completed)}**; chưa hoàn thành **${fmt(numericValue(r, 'notCompleted'))}**; bất thường **${fmt(numericValue(r, 'abnormal'))}**; tỷ lệ hoàn thành **${fmt(rate)}%**.`
     }
 
+    // Hỏi tổng quan toàn nhà máy: trả lời bằng câu văn.
     if (totalRow) {
       const total = numericValue(totalRow, 'total')
       const completed = numericValue(totalRow, 'completed')
@@ -853,7 +875,7 @@ export default function App() {
             value={question}
             onChange={e => setQuestion(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && send()}
-            placeholder="Ví dụ: Tổng SIZING ngày 21/10 theo từng bảng Inspection, Repair Log, Request"
+            placeholder="Ví dụ: So sánh các xưởng ngày 21/9/2026"
           />
 
           <button onClick={send} aria-label="Gửi">
