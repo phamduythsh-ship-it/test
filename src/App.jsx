@@ -201,11 +201,49 @@ function parseWorkbookTables(sheet) {
   return found
 }
 
+/**
+ * Trích xuất tất cả ngày được hỏi.
+ * Ví dụ:
+ * "ngày 1/11 và 2/11" -> ["1/11", "2/11"]
+ * "ngày 1/11/2026 và 2/11/2026" -> đủ cả năm.
+ */
+function extractRequestedDates(input) {
+  const matches = [...String(input || '').matchAll(
+    /(?:ngay\s*)?(\d{1,2})\s*[./-]\s*(\d{1,2})(?:\s*[./-]\s*(\d{2,4}))?/gi
+  )]
+
+  const dates = matches.map(match => {
+    const day = Number(match[1])
+    const month = Number(match[2])
+    const yearText = match[3] || ''
+    const year = yearText
+      ? Number(yearText.length === 2 ? `20${yearText}` : yearText)
+      : null
+
+    if (day < 1 || day > 31 || month < 1 || month > 12) return null
+
+    return {
+      day,
+      month,
+      year,
+      value: `${day}/${month}${year !== null ? `/${year}` : ''}`
+    }
+  }).filter(Boolean)
+
+  return dates.filter((date, index, all) =>
+    all.findIndex(item =>
+      item.day === date.day &&
+      item.month === date.month &&
+      item.year === date.year
+    ) === index
+  )
+}
+
 function parseRequestedDate(input) {
   const text = String(input || '')
 
   const dateLike = text.match(
-    /(?:ngay\s*)?(\d{1,2})\s*[./-]\s*(\d{0,2})(?:\s*[./-]\s*(\d{2,4}))?/i
+    /(?:ngay\s*)?(\d{1,2})\s*[./-]\s*(\d{1,2})(?:\s*[./-]\s*(\d{2,4}))?/i
   )
 
   if (!dateLike) {
@@ -213,17 +251,9 @@ function parseRequestedDate(input) {
   }
 
   const day = Number(dateLike[1])
-  const monthText = dateLike[2]
+  const month = Number(dateLike[2])
   const yearText = dateLike[3] || ''
 
-  if (!monthText) {
-    return {
-      status: 'invalid',
-      reason: 'Bạn nhập ngày chưa đầy đủ. Vui lòng nhập theo dạng ngày/tháng, ví dụ 31/10.'
-    }
-  }
-
-  const month = Number(monthText)
   const year = yearText
     ? Number(yearText.length === 2 ? `20${yearText}` : yearText)
     : null
@@ -285,6 +315,33 @@ function findDepartmentRecord(table, department) {
     r.department !== 'TOTAL' &&
     norm(r.department) === wanted
   ) || null
+}
+
+/**
+ * Lấy tất cả dòng dữ liệu của đúng xưởng, đúng loại báo cáo,
+ * đúng ngày. Không lấy dữ liệu của xưởng khác.
+ */
+function findDepartmentRecords(tables, type, department, requestedDate) {
+  const wanted = norm(department)
+  const matches = []
+
+  for (const table of tables) {
+    if (
+      table.type !== type ||
+      !dateMatches(table.date, requestedDate)
+    ) continue
+
+    for (const record of table.records) {
+      if (
+        record.department !== 'TOTAL' &&
+        norm(record.department) === wanted
+      ) {
+        matches.push(record)
+      }
+    }
+  }
+
+  return matches
 }
 
 function numericValue(record, key) {
@@ -429,9 +486,95 @@ export default function App() {
       cancelled: 'Đã hủy'
     }
 
-    // Nhận diện ý định so sánh riêng, không nhầm với yêu cầu xem bảng.
+    // Nhận diện yêu cầu so sánh.
     const isComparison =
-      /so sanh|khac nhau giua|chenh lech giua/.test(q)
+      /so sanh|doi chieu|chenh lech/.test(q)
+
+    // Xử lý so sánh hai ngày trước khi lọc dữ liệu theo một ngày.
+    if (isComparison) {
+      const comparisonDates = extractRequestedDates(input)
+
+      if (comparisonDates.length >= 2) {
+        if (!dept) {
+          return 'Bạn muốn so sánh dữ liệu của xưởng nào? Ví dụ: so sánh Repair Log của SIZING ngày 1/11 và 2/11.'
+        }
+
+        const comparisonType = explicitTypes.length === 1
+          ? explicitTypes[0]
+          : explicitTypes.includes('repair')
+            ? 'repair'
+            : explicitTypes.includes('request')
+              ? 'request'
+              : 'inspection'
+
+        const firstDate = comparisonDates[0]
+        const secondDate = comparisonDates[1]
+
+        const firstRecords = findDepartmentRecords(
+          tables,
+          comparisonType,
+          dept,
+          firstDate.value
+        )
+
+        const secondRecords = findDepartmentRecords(
+          tables,
+          comparisonType,
+          dept,
+          secondDate.value
+        )
+
+        if (!firstRecords.length || !secondRecords.length) {
+          const missing = []
+
+          if (!firstRecords.length) missing.push(firstDate.value)
+          if (!secondRecords.length) missing.push(secondDate.value)
+
+          return `Không tìm thấy dữ liệu ${typeLabel(comparisonType)} của xưởng ${dept.toUpperCase()} vào ngày ${missing.join(' và ')}. Tôi chỉ đối chiếu đúng xưởng ${dept.toUpperCase()}, không lấy số liệu của xưởng khác.`
+        }
+
+        const sumRecords = (records, key) => records.reduce(
+          (sum, record) => sum + numericValue(record, key),
+          0
+        )
+
+        const comparisonMetrics = [
+          ['total', 'Tổng số'],
+          ['completed', 'Đã hoàn thành'],
+          ['notCompleted', 'Chưa hoàn thành'],
+          ['abnormal', 'Bất thường'],
+          ['ongoing', 'Đang xử lý'],
+          ['cancelled', 'Đã hủy']
+        ].filter(([key]) =>
+          firstRecords.some(record => record[key] !== undefined && record[key] !== '') ||
+          secondRecords.some(record => record[key] !== undefined && record[key] !== '')
+        )
+
+        const comparisonRows = comparisonMetrics.map(([key, label]) => {
+          const firstValue = sumRecords(firstRecords, key)
+          const secondValue = sumRecords(secondRecords, key)
+
+          return {
+            'Chỉ tiêu': label,
+            [firstDate.value]: fmt(firstValue),
+            [secondDate.value]: fmt(secondValue),
+            'Chênh lệch': fmt(secondValue - firstValue)
+          }
+        })
+
+        return {
+          table: true,
+          title: `So sánh ${typeLabel(comparisonType)} của xưởng ${dept.toUpperCase()} ngày ${firstDate.value} và ${secondDate.value}. Chênh lệch = ngày sau − ngày trước.`,
+          headers: [
+            'Chỉ tiêu',
+            firstDate.value,
+            secondDate.value,
+            'Chênh lệch'
+          ],
+          records: comparisonRows
+        }
+      }
+    }
 
     const isRanking =
       /xep hang|nhieu nhat|cao nhat|lon nhat|it nhat|thap nhat|dung dau|top/.test(q)
@@ -492,19 +635,28 @@ export default function App() {
     // Tổng hợp một xưởng qua nhiều bảng.
     if (asksAllTypes && dept) {
       const byType = requestedTypes.map(type => {
-        const table = relevant.find(t => t.type === type)
-        const record = table
-          ? findDepartmentRecord(table, dept)
-          : null
+        const matchingTables = relevant.filter(t => t.type === type)
+
+        const records = matchingTables
+          .flatMap(table => table.records)
+          .filter(record =>
+            record.department !== 'TOTAL' &&
+            norm(record.department) === norm(dept)
+          )
+
+        const sum = key => records.reduce(
+          (acc, record) => acc + numericValue(record, key),
+          0
+        )
 
         return {
           type,
-          total: numericValue(record, 'total'),
-          completed: numericValue(record, 'completed'),
-          notCompleted: numericValue(record, 'notCompleted'),
-          abnormal: numericValue(record, 'abnormal'),
-          ongoing: numericValue(record, 'ongoing'),
-          cancelled: numericValue(record, 'cancelled')
+          total: sum('total'),
+          completed: sum('completed'),
+          notCompleted: sum('notCompleted'),
+          abnormal: sum('abnormal'),
+          ongoing: sum('ongoing'),
+          cancelled: sum('cancelled')
         }
       })
 
@@ -553,19 +705,25 @@ export default function App() {
     // Tổng hợp toàn nhà máy qua nhiều bảng.
     if (asksAllTypes) {
       const resultRows = requestedTypes.map(type => {
-        const table = relevant.find(t => t.type === type)
-        const total = table?.records.find(r =>
-          r.department === 'TOTAL'
+        const matchingTables = relevant.filter(t => t.type === type)
+
+        const totalRows = matchingTables
+          .flatMap(table => table.records)
+          .filter(record => record.department === 'TOTAL')
+
+        const sum = key => totalRows.reduce(
+          (acc, record) => acc + numericValue(record, key),
+          0
         )
 
         return {
           'Bảng': typeLabel(type),
-          'Tổng': numericValue(total, 'total'),
-          'Hoàn thành': numericValue(total, 'completed'),
-          'Chưa hoàn thành': numericValue(total, 'notCompleted'),
-          'Bất thường': numericValue(total, 'abnormal'),
-          'Đang xử lý': numericValue(total, 'ongoing'),
-          'Đã hủy': numericValue(total, 'cancelled')
+          'Tổng': sum('total'),
+          'Hoàn thành': sum('completed'),
+          'Chưa hoàn thành': sum('notCompleted'),
+          'Bất thường': sum('abnormal'),
+          'Đang xử lý': sum('ongoing'),
+          'Đã hủy': sum('cancelled')
         }
       })
 
@@ -608,7 +766,8 @@ export default function App() {
       r.department === 'TOTAL'
     )
 
-    // So sánh xưởng: trả lời bằng câu văn phân tích.
+    // So sánh các xưởng trong cùng một ngày.
+    // Không dùng nhánh này khi câu hỏi đã có hai ngày.
     if (isComparison) {
       const validRecords = selected.records.filter(r =>
         r.department !== 'TOTAL'
