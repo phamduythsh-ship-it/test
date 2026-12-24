@@ -201,12 +201,6 @@ function parseWorkbookTables(sheet) {
   return found
 }
 
-/**
- * Trích xuất tất cả ngày được hỏi.
- * Ví dụ:
- * "ngày 1/11 và 2/11" -> ["1/11", "2/11"]
- * "ngày 1/11/2026 và 2/11/2026" -> đủ cả năm.
- */
 function extractRequestedDates(input) {
   const matches = [...String(input || '').matchAll(
     /(?:ngay\s*)?(\d{1,2})\s*[./-]\s*(\d{1,2})(?:\s*[./-]\s*(\d{2,4}))?/gi
@@ -221,7 +215,6 @@ function extractRequestedDates(input) {
       : null
 
     if (day < 1 || day > 31 || month < 1 || month > 12) return null
-
     return {
       day,
       month,
@@ -239,11 +232,28 @@ function extractRequestedDates(input) {
   )
 }
 
+function findDepartmentRecords(tables, type, department, requestedDate) {
+  const wanted = norm(department)
+  const matches = []
+
+  for (const table of tables) {
+    if (table.type !== type || !dateMatches(table.date, requestedDate)) continue
+
+    for (const record of table.records) {
+      if (record.department !== 'TOTAL' && norm(record.department) === wanted) {
+        matches.push(record)
+      }
+    }
+  }
+
+  return matches
+}
+
 function parseRequestedDate(input) {
   const text = String(input || '')
 
   const dateLike = text.match(
-    /(?:ngay\s*)?(\d{1,2})\s*[./-]\s*(\d{1,2})(?:\s*[./-]\s*(\d{2,4}))?/i
+    /(?:ngay\s*)?(\d{1,2})\s*[./-]\s*(\d{0,2})(?:\s*[./-]\s*(\d{2,4}))?/i
   )
 
   if (!dateLike) {
@@ -251,9 +261,17 @@ function parseRequestedDate(input) {
   }
 
   const day = Number(dateLike[1])
-  const month = Number(dateLike[2])
+  const monthText = dateLike[2]
   const yearText = dateLike[3] || ''
 
+  if (!monthText) {
+    return {
+      status: 'invalid',
+      reason: 'Bạn nhập ngày chưa đầy đủ. Vui lòng nhập theo dạng ngày/tháng, ví dụ 31/10.'
+    }
+  }
+
+  const month = Number(monthText)
   const year = yearText
     ? Number(yearText.length === 2 ? `20${yearText}` : yearText)
     : null
@@ -317,33 +335,6 @@ function findDepartmentRecord(table, department) {
   ) || null
 }
 
-/**
- * Lấy tất cả dòng dữ liệu của đúng xưởng, đúng loại báo cáo,
- * đúng ngày. Không lấy dữ liệu của xưởng khác.
- */
-function findDepartmentRecords(tables, type, department, requestedDate) {
-  const wanted = norm(department)
-  const matches = []
-
-  for (const table of tables) {
-    if (
-      table.type !== type ||
-      !dateMatches(table.date, requestedDate)
-    ) continue
-
-    for (const record of table.records) {
-      if (
-        record.department !== 'TOTAL' &&
-        norm(record.department) === wanted
-      ) {
-        matches.push(record)
-      }
-    }
-  }
-
-  return matches
-}
-
 function numericValue(record, key) {
   const n = numberOf(record?.[key])
   return n === null ? 0 : n
@@ -364,6 +355,8 @@ export default function App() {
 
   const [question, setQuestion] = useState('')
   const inputRef = useRef(null)
+  // Lưu ngữ cảnh gần nhất để hiểu các câu hỏi nối tiếp.
+  const conversationContext = useRef({ department: '', date: '', type: '' })
 
   const rows = sheets[active]?.grid || []
 
@@ -401,6 +394,7 @@ export default function App() {
       setSheets(loaded)
       setTables(parsed)
       setActive(0)
+      conversationContext.current = { department: '', date: '', type: '' }
 
       setMessages([{
         role: 'assistant',
@@ -414,7 +408,7 @@ export default function App() {
     }
   }
 
-  function analyze(input) {
+  function analyze(input, priorContext = {}) {
     if (!sheets.length) return 'Bạn hãy tải file Excel trước.'
 
     const q = norm(input)
@@ -424,7 +418,9 @@ export default function App() {
       return parsedDate.reason
     }
 
-    const requestedDate = parsedDate.value
+    const isFollowUp = /\b(vay|con|the|tiep|the nao|thi sao|con nua)\b/.test(q)
+    const inheritedContext = isFollowUp ? priorContext : {}
+    const requestedDate = parsedDate.value || inheritedContext.date || ''
 
     const deptNames = [
       'sizing',
@@ -436,7 +432,8 @@ export default function App() {
       'utility'
     ]
 
-    const dept = deptNames.find(d => q.includes(d))
+    const explicitDept = deptNames.find(d => q.includes(d))
+    const dept = explicitDept || inheritedContext.department || ''
 
     const mentions = {
       inspection: /\binspection\b|kiem tra/.test(q),
@@ -446,20 +443,23 @@ export default function App() {
 
     const explicitTypes = Object.keys(mentions)
       .filter(k => mentions[k])
+    const effectiveTypes = explicitTypes.length
+      ? explicitTypes
+      : inheritedContext.type ? [inheritedContext.type] : []
 
     const asksEachTable =
       /theo tung bang|tung bang|cac bang|nhieu bang/.test(q)
 
     const asksAllTypes =
-      explicitTypes.length >= 2 ||
+      effectiveTypes.length >= 2 ||
       (asksEachTable && !!dept)
 
     const requestedTypes = asksAllTypes
-      ? (explicitTypes.length
-          ? explicitTypes
+      ? (effectiveTypes.length
+          ? effectiveTypes
           : ['inspection', 'repair', 'request'])
-      : explicitTypes.length === 1
-        ? explicitTypes
+      : effectiveTypes.length === 1
+        ? effectiveTypes
         : ['inspection']
 
     const metric =
@@ -486,95 +486,76 @@ export default function App() {
       cancelled: 'Đã hủy'
     }
 
-    // Nhận diện yêu cầu so sánh.
-    const isComparison =
-      /so sanh|doi chieu|chenh lech/.test(q)
+    // So sánh dữ liệu của cùng một xưởng giữa hai ngày được hỏi.
+    // Nhánh này phải chạy trước bộ lọc ngày đơn và không so sánh các xưởng khác.
+    const comparisonDates = extractRequestedDates(input)
+    const isComparison = /so sanh|doi chieu|chenh lech/.test(q)
 
-    // Xử lý so sánh hai ngày trước khi lọc dữ liệu theo một ngày.
-    if (isComparison) {
-      const comparisonDates = extractRequestedDates(input)
+    if (isComparison && comparisonDates.length >= 2) {
+      if (!dept) {
+        return 'Bạn muốn so sánh dữ liệu của xưởng nào? Ví dụ: so sánh Repair Log của SIZING ngày 1/11 và 2/11.'
+      }
 
-      if (comparisonDates.length >= 2) {
-        if (!dept) {
-          return 'Bạn muốn so sánh dữ liệu của xưởng nào? Ví dụ: so sánh Repair Log của SIZING ngày 1/11 và 2/11.'
-        }
+      const comparisonType = effectiveTypes.length === 1
+        ? effectiveTypes[0]
+        : explicitTypes.includes('repair')
+          ? 'repair'
+          : explicitTypes.includes('request')
+            ? 'request'
+            : 'inspection'
 
-        const comparisonType = explicitTypes.length === 1
-          ? explicitTypes[0]
-          : explicitTypes.includes('repair')
-            ? 'repair'
-            : explicitTypes.includes('request')
-              ? 'request'
-              : 'inspection'
+      const firstDate = comparisonDates[0]
+      const secondDate = comparisonDates[1]
+      const firstRecords = findDepartmentRecords(
+        tables, comparisonType, dept, firstDate.value
+      )
+      const secondRecords = findDepartmentRecords(
+        tables, comparisonType, dept, secondDate.value
+      )
 
-        const firstDate = comparisonDates[0]
-        const secondDate = comparisonDates[1]
+      if (!firstRecords.length || !secondRecords.length) {
+        const missing = []
+        if (!firstRecords.length) missing.push(firstDate.value)
+        if (!secondRecords.length) missing.push(secondDate.value)
+        return `Không tìm thấy dữ liệu ${typeLabel(comparisonType)} của xưởng ${dept.toUpperCase()} vào ngày ${missing.join(' và ')}. Tôi chỉ đối chiếu đúng xưởng ${dept.toUpperCase()}, không lấy số liệu của xưởng khác.`
+      }
 
-        const firstRecords = findDepartmentRecords(
-          tables,
-          comparisonType,
-          dept,
-          firstDate.value
-        )
+      const sumRecords = (records, key) => records.reduce(
+        (sum, record) => sum + numericValue(record, key), 0
+      )
 
-        const secondRecords = findDepartmentRecords(
-          tables,
-          comparisonType,
-          dept,
-          secondDate.value
-        )
+      const comparisonMetrics = [
+        ['total', 'Tổng số'],
+        ['completed', 'Đã hoàn thành'],
+        ['notCompleted', 'Chưa hoàn thành'],
+        ['abnormal', 'Bất thường'],
+        ['ongoing', 'Đang xử lý'],
+        ['cancelled', 'Đã hủy']
+      ].filter(([key]) =>
+        firstRecords.some(record => record[key] !== undefined && record[key] !== '') ||
+        secondRecords.some(record => record[key] !== undefined && record[key] !== '')
+      )
 
-        if (!firstRecords.length || !secondRecords.length) {
-          const missing = []
-
-          if (!firstRecords.length) missing.push(firstDate.value)
-          if (!secondRecords.length) missing.push(secondDate.value)
-
-          return `Không tìm thấy dữ liệu ${typeLabel(comparisonType)} của xưởng ${dept.toUpperCase()} vào ngày ${missing.join(' và ')}. Tôi chỉ đối chiếu đúng xưởng ${dept.toUpperCase()}, không lấy số liệu của xưởng khác.`
-        }
-
-        const sumRecords = (records, key) => records.reduce(
-          (sum, record) => sum + numericValue(record, key),
-          0
-        )
-
-        const comparisonMetrics = [
-          ['total', 'Tổng số'],
-          ['completed', 'Đã hoàn thành'],
-          ['notCompleted', 'Chưa hoàn thành'],
-          ['abnormal', 'Bất thường'],
-          ['ongoing', 'Đang xử lý'],
-          ['cancelled', 'Đã hủy']
-        ].filter(([key]) =>
-          firstRecords.some(record => record[key] !== undefined && record[key] !== '') ||
-          secondRecords.some(record => record[key] !== undefined && record[key] !== '')
-        )
-
-        const comparisonRows = comparisonMetrics.map(([key, label]) => {
-          const firstValue = sumRecords(firstRecords, key)
-          const secondValue = sumRecords(secondRecords, key)
-
-          return {
-            'Chỉ tiêu': label,
-            [firstDate.value]: fmt(firstValue),
-            [secondDate.value]: fmt(secondValue),
-            'Chênh lệch': fmt(secondValue - firstValue)
-          }
-        })
-
+      const comparisonRows = comparisonMetrics.map(([key, label]) => {
+        const firstValue = sumRecords(firstRecords, key)
+        const secondValue = sumRecords(secondRecords, key)
         return {
-          table: true,
-          title: `So sánh ${typeLabel(comparisonType)} của xưởng ${dept.toUpperCase()} ngày ${firstDate.value} và ${secondDate.value}. Chênh lệch = ngày sau − ngày trước.`,
-          headers: [
-            'Chỉ tiêu',
-            firstDate.value,
-            secondDate.value,
-            'Chênh lệch'
-          ],
-          records: comparisonRows
+          'Chỉ tiêu': label,
+          [firstDate.value]: fmt(firstValue),
+          [secondDate.value]: fmt(secondValue),
+          'Chênh lệch': fmt(secondValue - firstValue)
         }
+      })
+
+      return {
+        table: true,
+        title: `So sánh ${typeLabel(comparisonType)} của xưởng ${dept.toUpperCase()} ngày ${firstDate.value} và ${secondDate.value}. Chênh lệch = ngày sau − ngày trước.`,
+        headers: ['Chỉ tiêu', firstDate.value, secondDate.value, 'Chênh lệch'],
+        records: comparisonRows
       }
     }
+
+    // Nhánh so sánh hai ngày đã được xử lý phía trên.
 
     const isRanking =
       /xep hang|nhieu nhat|cao nhat|lon nhat|it nhat|thap nhat|dung dau|top/.test(q)
@@ -635,28 +616,19 @@ export default function App() {
     // Tổng hợp một xưởng qua nhiều bảng.
     if (asksAllTypes && dept) {
       const byType = requestedTypes.map(type => {
-        const matchingTables = relevant.filter(t => t.type === type)
-
-        const records = matchingTables
-          .flatMap(table => table.records)
-          .filter(record =>
-            record.department !== 'TOTAL' &&
-            norm(record.department) === norm(dept)
-          )
-
-        const sum = key => records.reduce(
-          (acc, record) => acc + numericValue(record, key),
-          0
-        )
+        const table = relevant.find(t => t.type === type)
+        const record = table
+          ? findDepartmentRecord(table, dept)
+          : null
 
         return {
           type,
-          total: sum('total'),
-          completed: sum('completed'),
-          notCompleted: sum('notCompleted'),
-          abnormal: sum('abnormal'),
-          ongoing: sum('ongoing'),
-          cancelled: sum('cancelled')
+          total: numericValue(record, 'total'),
+          completed: numericValue(record, 'completed'),
+          notCompleted: numericValue(record, 'notCompleted'),
+          abnormal: numericValue(record, 'abnormal'),
+          ongoing: numericValue(record, 'ongoing'),
+          cancelled: numericValue(record, 'cancelled')
         }
       })
 
@@ -705,25 +677,19 @@ export default function App() {
     // Tổng hợp toàn nhà máy qua nhiều bảng.
     if (asksAllTypes) {
       const resultRows = requestedTypes.map(type => {
-        const matchingTables = relevant.filter(t => t.type === type)
-
-        const totalRows = matchingTables
-          .flatMap(table => table.records)
-          .filter(record => record.department === 'TOTAL')
-
-        const sum = key => totalRows.reduce(
-          (acc, record) => acc + numericValue(record, key),
-          0
+        const table = relevant.find(t => t.type === type)
+        const total = table?.records.find(r =>
+          r.department === 'TOTAL'
         )
 
         return {
           'Bảng': typeLabel(type),
-          'Tổng': sum('total'),
-          'Hoàn thành': sum('completed'),
-          'Chưa hoàn thành': sum('notCompleted'),
-          'Bất thường': sum('abnormal'),
-          'Đang xử lý': sum('ongoing'),
-          'Đã hủy': sum('cancelled')
+          'Tổng': numericValue(total, 'total'),
+          'Hoàn thành': numericValue(total, 'completed'),
+          'Chưa hoàn thành': numericValue(total, 'notCompleted'),
+          'Bất thường': numericValue(total, 'abnormal'),
+          'Đang xử lý': numericValue(total, 'ongoing'),
+          'Đã hủy': numericValue(total, 'cancelled')
         }
       })
 
@@ -766,8 +732,7 @@ export default function App() {
       r.department === 'TOTAL'
     )
 
-    // So sánh các xưởng trong cùng một ngày.
-    // Không dùng nhánh này khi câu hỏi đã có hai ngày.
+    // So sánh xưởng: trả lời bằng câu văn phân tích.
     if (isComparison) {
       const validRecords = selected.records.filter(r =>
         r.department !== 'TOTAL'
@@ -888,7 +853,27 @@ export default function App() {
     const text = question.trim()
     if (!text) return
 
-    const result = analyze(text)
+    const previousContext = conversationContext.current
+    const result = analyze(text, previousContext)
+
+    const normalizedQuestion = norm(text)
+    const explicitDepartment = ['sizing', 'weaving', 'dyeing', 'shower towel', 'sewing', 'set qc', 'utility']
+      .find(name => normalizedQuestion.includes(name))
+    const explicitDate = parseRequestedDate(text)
+    const explicitType = /repair log|repair|sua chua|bao tri/.test(normalizedQuestion)
+      ? 'repair'
+      : /\brequest\b|yeu cau|de nghi/.test(normalizedQuestion)
+        ? 'request'
+        : /\binspection\b|kiem tra/.test(normalizedQuestion)
+          ? 'inspection'
+          : ''
+    const isFollowUp = /\b(vay|con|the|tiep|the nao|thi sao|con nua)\b/.test(normalizedQuestion)
+    const canKeepContext = isFollowUp
+    conversationContext.current = {
+      department: explicitDepartment || (canKeepContext ? previousContext.department : ''),
+      date: (explicitDate.status === 'valid' ? explicitDate.value : '') || (canKeepContext ? previousContext.date : ''),
+      type: explicitType || (canKeepContext ? previousContext.type : '')
+    }
 
     setMessages(m => [
       ...m,
@@ -958,6 +943,7 @@ export default function App() {
             setSheets([])
             setTables([])
             setFileName('')
+            conversationContext.current = { department: '', date: '', type: '' }
             setMessages([{
               role: 'assistant',
               text: 'Tải file Excel lên để bắt đầu.'
