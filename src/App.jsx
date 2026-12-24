@@ -89,13 +89,10 @@ function mapMetric(header) {
   return ''
 }
 
-// Đọc từng bảng độc lập trong cùng một sheet.
 function parseWorkbookTables(sheet) {
   const grid = sheet.grid || []
   const found = []
 
-  // Cột B:G là khu vực dữ liệu chính.
-  // Các bảng bên phải là bản hiển thị phụ nên không cộng trùng.
   for (let r = 0; r < grid.length; r++) {
     const row = grid[r] || []
     const cells = row.map(norm)
@@ -143,7 +140,6 @@ function parseWorkbookTables(sheet) {
       const first = clean(dataRow[deptCol])
       const key = norm(first)
 
-      // Chỉ dừng bảng hiện tại, không dừng việc đọc toàn sheet.
       if (!first || key === 'department' || key === 'date') break
 
       const rec = {
@@ -184,7 +180,6 @@ function parseWorkbookTables(sheet) {
       }
     }
 
-    // Nhận diện bảng phụ để không cộng nhầm vào báo cáo chính.
     const precedingText = grid
       .slice(Math.max(0, r - 5), r)
       .map(line => (line || []).map(clean).join(' '))
@@ -242,6 +237,114 @@ function numericValue(record, key) {
   return n === null ? 0 : n
 }
 
+// ===============================
+// BỘ NHỚ NGỮ CẢNH HỘI THOẠI
+// ===============================
+
+const DEPARTMENTS = [
+  'sizing',
+  'weaving',
+  'dyeing',
+  'shower towel',
+  'sewing',
+  'set qc',
+  'utility'
+]
+
+const TYPE_WORDS = {
+  inspection: 'Inspection',
+  repair: 'Repair Log',
+  request: 'Request'
+}
+
+function extractConversationContext(text, previous = {}) {
+  const q = norm(text)
+
+  const date =
+    text.match(/(?:ngay\s*)?(\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)/i)?.[1]
+    || previous.date
+    || ''
+
+  const department =
+    DEPARTMENTS.find(d => q.includes(d))
+    || previous.department
+    || ''
+
+  const mentioned = Object.keys(TYPE_WORDS).filter(type => {
+    if (type === 'inspection') {
+      return /inspection|kiem tra/.test(q)
+    }
+
+    if (type === 'repair') {
+      return /repair\s*log|repair|sua chua|bao tri/.test(q)
+    }
+
+    return /request|yeu cau|de nghi/.test(q)
+  })
+
+  let types = mentioned.length
+    ? mentioned
+    : (previous.types || ['inspection'])
+
+  let allTypes = previous.allTypes || false
+
+  // Người dùng yêu cầu cả ba bảng.
+  if (
+    /ca 3 bang|tat ca 3 bang|tong ca 3 bang|tong hop ca 3|inspection.*repair.*request|repair.*request.*inspection/.test(q)
+  ) {
+    types = ['inspection', 'repair', 'request']
+    allTypes = true
+  } else if (mentioned.length) {
+    // Chuyển bảng nhưng giữ nguyên ngày và xưởng.
+    types = mentioned
+    allTypes = mentioned.length > 1
+  }
+
+  const hasNewDate = !!text.match(/\d{1,2}[./-]\d{1,2}/)
+  const hasNewDepartment = DEPARTMENTS.some(d => q.includes(d))
+  const hasNewType = mentioned.length > 0
+
+  const hasNewContext =
+    hasNewDate || hasNewDepartment || hasNewType
+
+  const isContinuation =
+    !!previous.initialized && (
+      !hasNewContext ||
+      /con |du lieu|cua bang|bang nay|the nao|bao nhieu|tong ca|tiep tuc|xem tiep/.test(q)
+    )
+
+  let effective = text
+
+  if (isContinuation) {
+    const parts = []
+
+    if (allTypes) {
+      parts.push(
+        'tổng cả 3 bảng Inspection Repair Log Request theo từng bảng'
+      )
+    } else {
+      parts.push(types.map(t => TYPE_WORDS[t]).join(' '))
+    }
+
+    if (department) parts.push(department)
+    if (date) parts.push(`ngày ${date}`)
+
+    parts.push(text)
+    effective = parts.join(' ')
+  }
+
+  return {
+    effective,
+    context: {
+      date,
+      department,
+      types,
+      allTypes,
+      initialized: true
+    }
+  }
+}
+
 export default function App() {
   const [sheets, setSheets] = useState([])
   const [tables, setTables] = useState([])
@@ -256,6 +359,15 @@ export default function App() {
   ])
 
   const [question, setQuestion] = useState('')
+
+  const conversationContext = useRef({
+    initialized: false,
+    date: '',
+    department: '',
+    types: ['inspection'],
+    allTypes: false
+  })
+
   const inputRef = useRef(null)
 
   const rows = sheets[active]?.grid || []
@@ -289,6 +401,14 @@ export default function App() {
       const parsed = loaded.flatMap(sheet =>
         parseWorkbookTables(sheet)
       )
+
+      conversationContext.current = {
+        initialized: false,
+        date: '',
+        department: '',
+        types: ['inspection'],
+        allTypes: false
+      }
 
       setFileName(file.name)
       setSheets(loaded)
@@ -399,7 +519,6 @@ export default function App() {
       )
     }
 
-    // Không trộn bảng checklist phụ vào báo cáo chính.
     if (!/checklist|chua chuyen/.test(q)) {
       relevant = relevant.filter(t => !t.isSupplemental)
     }
@@ -531,7 +650,6 @@ export default function App() {
       r.department === 'TOTAL'
     )
 
-    // XẾP HẠNG HOẶC SO SÁNH XƯỞNG.
     if (isRanking || (!dept && /xuong|department/.test(q))) {
       const sorted = [...selected.records.filter(r =>
         r.department !== 'TOTAL'
@@ -562,7 +680,6 @@ export default function App() {
       }
     }
 
-    // CÂU HỎI XEM DỮ LIỆU: LUÔN TRẢ BẢNG.
     if (asksDetail && !asksSummary) {
       return {
         table: true,
@@ -588,7 +705,6 @@ export default function App() {
       }
     }
 
-    // CÂU HỎI TỔNG SỐ / TỶ LỆ: TRẢ LỜI BẰNG VĂN BẢN.
     if (dept) {
       const r = records[0]
 
@@ -614,11 +730,19 @@ export default function App() {
     return `Không tìm thấy dòng tổng hợp trong bảng ${typeName} ngày ${fmtDate}.`
   }
 
+  // GỬI CÂU HỎI VÀ DUY TRÌ NGỮ CẢNH.
   function send() {
     const text = question.trim()
     if (!text) return
 
-    const result = analyze(text)
+    const resolved = extractConversationContext(
+      text,
+      conversationContext.current
+    )
+
+    conversationContext.current = resolved.context
+
+    const result = analyze(resolved.effective)
 
     setMessages(m => [
       ...m,
@@ -685,6 +809,14 @@ export default function App() {
         <button
           className="clear"
           onClick={() => {
+            conversationContext.current = {
+              initialized: false,
+              date: '',
+              department: '',
+              types: ['inspection'],
+              allTypes: false
+            }
+
             setSheets([])
             setTables([])
             setFileName('')
